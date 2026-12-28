@@ -43,7 +43,7 @@ It needs:
 | window modes from `data/window.json` | same: fill a 2560x720 or 32:9 screen, else float |
 | `see` / `pin` / `drag` / `quit` / `browse` messages | window opacity / keep-above / move / quit / GTK folder picker |
 | `Windows.Media.Ocr` (mining auto-read) | `linux/host/mining.py` with tesseract (`linux/tessdata/eng.traineddata`) |
-| always-on-top over a fullscreen game | KWin window rule (layer=overlay, title "Spooner Systems") |
+| always-on-top over a fullscreen game | KWin window rule (layer=overlay, title "Spooner Systems"); the rule is in `linux/kwinrulesrc.snippet`, append it to `~/.config/kwinrulesrc` |
 
 ## Not ported yet
 
