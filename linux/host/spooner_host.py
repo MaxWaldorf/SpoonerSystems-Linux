@@ -14,7 +14,7 @@
 #   GetForegroundWindow + exe   -> xdotool active window + /proc
 #   ClipCursor (cockpit lock)   -> not ported yet (see README-LINUX.md)
 #   layered-window game overlay -> not ported yet
-#   Windows.Media.Ocr scanner   -> not ported yet (tesseract is installed)
+#   Windows.Media.Ocr scanner   -> tesseract (linux/host/mining.py)
 #   tray icon                   -> AppIndicator when present
 import glob
 import json
@@ -39,10 +39,23 @@ from gi.repository import GLib, Gdk, Gio, Gtk  # noqa: E402
 gi.require_version("WebKit2", "4.1")
 from gi.repository import WebKit2  # noqa: E402
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import mining  # noqa: E402  (the mining OCR scanner, same folder)
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))  # the repo, not linux/
 DATA = os.path.join(ROOT, "data")
+
+# X11 auth: the xauth file name changes whenever the X session restarts
+# (e.g. /run/user/1000/xauth_SMkAAT). Pick it up automatically so the
+# host never dies with "Authorization required" after a session restart.
+if "XAUTHORITY" not in os.environ and os.environ.get("DISPLAY"):
+    import glob as _glob
+    _cands = _glob.glob("/run/user/%d/xauth_*" % os.getuid())
+    if _cands:
+        os.environ["XAUTHORITY"] = sorted(_cands)[0]
 WINDOW_JSON = os.path.join(DATA, "window.json")
+SERVER_LOG = os.path.join(DATA, "server.log")
 PRESSABLE = os.path.join(ROOT, "server", "pressable.json")
 VENV_PY = os.path.join(HERE, "..", ".venv", "bin", "python")
 RUN_SERVICE = os.path.join(HERE, "..", "run_service.py")
@@ -59,6 +72,27 @@ BRIDGE = """
     removeEventListener: function(t,f){ if(L[t]) L[t]=L[t].filter(function(g){return g!==f;}); }
   };
   window.__spoonerDispatch = function(s){ (L['message']||[]).forEach(function(f){ try{ f({data:s}); }catch(e){} }); };
+})();
+"""
+
+# The page hides the pin/see buttons unless the window is in "window" mode;
+# in fill/fullscreen there is then no way to ask for keep-above. Show the pin.
+EXTRA = """
+(function(){
+  if (document.getElementById('spoonerPin')) return;
+  var s = document.createElement('style');
+  s.id = 'spoonerPin';
+  s.textContent = 'body:not(.windowed) #pinBtn{display:grid!important}' +
+    '#drawerHandle.pulse{animation:spoonerpulse 1s ease-in-out 3}' +
+    '@keyframes spoonerpulse{50%{box-shadow:0 0 14px 3px rgba(95,216,245,.8)}}';
+  document.head.appendChild(s);
+  chrome.webview.addEventListener('message', function(e){
+    var d; try{ d = JSON.parse(e.data); }catch(x){ return; }
+    if (d.type !== 'contract') return;
+    var dr = document.getElementById('drawer'), h = document.getElementById('drawerHandle');
+    if (h) { h.classList.add('pulse'); setTimeout(function(){ h.classList.remove('pulse'); }, 3200); }
+    if (dr && !dr.classList.contains('open') && h) h.click();
+  });
 })();
 """
 
@@ -114,6 +148,14 @@ def game_in_front():
     return None
 
 
+def game_window():
+    # the X window id of the game when it is the window in front, else None
+    # (the scanner grabs it with ImageMagick's import; XWayland, so it works)
+    if game_in_front() is None:
+        return None
+    return xdotool("getactivewindow") or None
+
+
 class Host:
     def __init__(self):
         self.cfg = {}
@@ -145,11 +187,18 @@ class Host:
         if self.service_up():
             return
         py = VENV_PY if os.path.exists(VENV_PY) else sys.executable
-        self.svc = subprocess.Popen([py, RUN_SERVICE], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        for _ in range(50):
-            time.sleep(0.2)
-            if self.service_up():
-                return
+        # the 0.1.82 service refuses to bind while old TIME-WAIT sockets linger on
+        # the port: relaunch a few times instead of dying at start
+        for _ in range(6):
+            self.svc = subprocess.Popen([py, RUN_SERVICE], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            for _ in range(50):
+                time.sleep(0.2)
+                if self.service_up():
+                    return
+            if self.svc:
+                self.svc.terminate()
+                self.svc = None
+            time.sleep(8)
 
     def stop_service(self):
         if self.svc:
@@ -195,9 +244,67 @@ class Host:
         print(("pressed " if ok else "did not press ") + action + (" - " + why if why else ""), file=sys.stderr)
 
     # ---- the bridge ------------------------------------------------------
+    # The service logs "remembered N steps for <name>" when it learns a new
+    # contract from Game.log; forward that to the page so it can open the
+    # CONTRACTS drawer instead of staying quiet behind a closed drawer.
+    def _tail_logs(self):
+        try:
+            size = os.path.getsize(SERVER_LOG)
+            if size < self._log_off:
+                self._log_off = 0
+            if size > self._log_off:
+                with open(SERVER_LOG, errors="replace") as f:
+                    f.seek(self._log_off)
+                    chunk = f.read()
+                self._log_off = size
+                for line in chunk.splitlines():
+                    if "remembered" not in line or " steps for " not in line:
+                        continue
+                    name = line.split(" steps for ", 1)[1]
+                    if " [" in name:
+                        name = name.split(" [", 1)[0]
+                    self.say(json.dumps({"type": "contract", "name": name}))
+                    print("[contract] " + name, file=sys.stderr)
+        except OSError:
+            pass
+        return True
+
     def say(self, js):
         if self.web:
             self.web.run_javascript("window.__spoonerDispatch && __spoonerDispatch(%s)" % json.dumps(js))
+
+    # ---- the mining scanner -------------------------------------------------
+    # The scanner thread hands it messages; they go to the page on the main
+    # loop, in the same shapes the C# host sends (ScanFound/RockFound/
+    # ListsFound/RefineryFound in src/SpoonerSystems.cs).
+    def _say(self, js):
+        GLib.idle_add(self.say, js)
+
+    def _scanner_state(self):
+        # as the C# TellHost: the page shows MINING > AUTO-READ when scanner is true
+        self._say(json.dumps({"type": "host", "scanner": True, "rocks": True,
+                              "scan": bool(self.mine.Enabled)}))
+
+    def _wire_mining(self):
+        m = self.mine = mining.MiningScanner(game_window,
+                                             log=lambda s: print("[mining] " + s, file=sys.stderr))
+        m.on_scan = lambda v, rock: self._say(json.dumps(
+            {"type": "scan", "rs": v, **({"rock": True} if rock else {})}))
+        m.on_rock = lambda k: self._say(json.dumps(
+            {"type": "rock", "mass": k["mass"], "res": k["res"], "inst": k["inst"],
+             "side": k["side"], **({"extract": True} if k.get("extract") else {}),
+             "name": k["name"]}))
+        m.on_gone = lambda: self._say(json.dumps({"type": "rock-gone"}))
+        m.on_lists = lambda l, mass: self._say(json.dumps(
+            {"type": "rock-lists", "mass": mass, "scu": l["scu"], "comp": l["comp"],
+             "used": l["used"], "cap": l["cap"], "cargo": l["cargo"]}))
+        m.on_ref = lambda look: self._say(json.dumps(
+            {"type": "refinery", "place": look["place"],
+             "orders": [{"no": o["no"], "time": o["time"], "rows": o["rows"]}
+                        for o in look["orders"]]}))
+        m.Enabled = bool(self.cfg.get("scan", False))  # as the C#: cfg.scan
+        m.start()
+        self._scanner_state()
 
     def on_message(self, _ucm, value):
         v = value.get_js_value() if hasattr(value, "get_js_value") else value
@@ -224,8 +331,17 @@ class Host:
             self.browse(msg.get("start", ""))
         elif t == "shape":
             self.shape(msg.get("v"))
-        elif t in ("overlay-set", "overlay-test", "panelsize", "popsee"):
-            pass  # the game overlay and pop-outs are not ported yet
+        elif t == "scan-want":
+            # the page says you're scanning (MINING tab) / at a refinery
+            self.mine.Wanted = bool(msg.get("on"))
+            self.mine.RefWanted = bool(msg.get("refinery"))
+        elif t == "scan-set":
+            # MINING > AUTO-READ, from the main window or MINING in its own
+            self.mine.Enabled = bool(msg.get("on"))
+            self._scanner_state()
+        elif t in ("scan-ov", "scan-ov-test", "scan-label",
+                    "overlay-set", "overlay-test", "panelsize", "popsee"):
+            pass  # the game overlay, the scan label and pop-outs are not ported yet
 
     # SCREEN SHAPE > VERTICAL/HORIZONTAL: the page stands its layout up and the
     # window follows, long side 720-4000, short side 400-1080 (as the C# host)
@@ -267,7 +383,7 @@ class Host:
         self.win = Gtk.Window(title=self.name)
         self.win.set_title(self.name)
         self.win.connect("destroy", lambda *_: self.quit())
-        self.win.connect("key-press-event", lambda w, e: self.quit() if e.keyval == 65307 and e.state & 4 else None)
+        self.win.connect("key-press-event", self._on_key)
         self.web = WebKit2.WebView()
         st = self.web.get_settings()
         st.set_enable_write_console_messages_to_stdout(True)
@@ -276,12 +392,15 @@ class Host:
         ucm.connect("script-message-received::spooner", self.on_message)
         # the page reads window.chrome.webview when its module runs, so the
         # bridge goes in at commit, before any script of the page
-        self.web.connect("load-changed", lambda w, e: w.run_javascript(BRIDGE) if e in (WebKit2.LoadEvent.COMMITTED, WebKit2.LoadEvent.FINISHED) else None)
+        self.web.connect("load-changed", lambda w, e: w.run_javascript(BRIDGE + EXTRA) if e in (WebKit2.LoadEvent.COMMITTED, WebKit2.LoadEvent.FINISHED) else None)
         probe = os.environ.get("SPOONER_PROBE")
         if probe:
             self.web.connect("load-changed", lambda w, e: w.run_javascript(open(probe).read()) if e == WebKit2.LoadEvent.FINISHED else None)
         self.win.add(self.web)
         self.start_service()
+        self._wire_mining()
+        self._log_off = os.path.getsize(SERVER_LOG) if os.path.exists(SERVER_LOG) else 0
+        GLib.timeout_add(2000, self._tail_logs)
         self.web.load_uri("http://127.0.0.1:%d/" % self.port)
         mode = self.cfg.get("mode", "auto")
         disp = Gdk.Display.get_default()
@@ -308,6 +427,20 @@ class Host:
         elif shape == "h":
             self.win.resize(2560, 720)
         self.win.show_all()
+
+    def _on_key(self, _w, e):
+        if e.keyval == 65307 and e.state & 4:  # Ctrl+Q
+            self.quit()
+        elif e.keyval == 65480:  # F11: leave or re-enter fullscreen
+            win = self.win.get_window()
+            if win and win.get_state() & Gdk.WindowState.FULLSCREEN:
+                self.win.unfullscreen()
+                GLib.timeout_add(200, self._fit_xeneon)
+            else:
+                disp = Gdk.Display.get_default()
+                self.win.fullscreen_on_monitor(disp.get_default_screen(), 0)
+            return True
+        return None
 
     def _fit_xeneon(self):
         self.win.resize(*( (720, 2560) if self.cfg.get("shape") == "v" else (2560, 720)))
