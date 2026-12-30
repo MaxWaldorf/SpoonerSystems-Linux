@@ -41,6 +41,34 @@ def _server_bind(self):
 
 socketserver.TCPServer.server_bind = _server_bind
 
+# kit_map.json spells a few armour meshes in another case than their file in
+# app/pilot/items (lightArmor / lightarmor). Windows does not care; here the piece
+# would count as missing and never be drawn. Hand the service the file's own spelling.
+import json
+
+_json_load = json.load
+
+
+def _kit_map_load(fp, *args, **kw):
+    data = _json_load(fp, *args, **kw)
+    if os.path.basename(str(getattr(fp, "name", ""))) != "kit_map.json":
+        return data
+    try:
+        items = os.listdir(os.path.join(ROOT, "app", "pilot", "items"))
+        stems = {f[:-4].lower(): f[:-4] for f in items if f.endswith(".glb")}
+        for cls, path in data.items():
+            folder, _, name = path.rpartition("/")
+            stem, ext = os.path.splitext(name)
+            real = stems.get(stem.lower(), stem)
+            if real != stem:
+                data[cls] = folder + "/" + real + ext
+    except (OSError, AttributeError):
+        pass
+    return data
+
+
+json.load = _kit_map_load
+
 loader = importlib.machinery.SourcelessFileLoader("__main__", PYC)
 spec = importlib.util.spec_from_loader("__main__", loader)
 mod = importlib.util.module_from_spec(spec)
