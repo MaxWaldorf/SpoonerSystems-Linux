@@ -132,7 +132,68 @@ _KNOWN = {
 }
 
 
+# DPAPI (CryptProtectData / CryptUnprotectData), used by the service's _dpapi
+# to keep a typed telemetry passphrase. Windows ties the blob to the user
+# account; here the secret goes to the desktop's Secret Service (KWallet,
+# GNOME Keyring) through secret-tool, and the blob the service saves in
+# telemetry-link.dat is only a random reference to it. No Secret Service:
+# the call fails, as before, and the service says it could not save.
+_DPAPI_TAG = b"SPOONER-LINUX-SECRET:"
+_dpapi_bufs = []
+
+
+def _blob_in(ref):
+    b = ref._obj
+    return ctypes.string_at(b.pbData, b.cbData) if b.cbData else b""
+
+
+def _blob_out(ref, data):
+    buf = ctypes.create_string_buffer(data, len(data))
+    _dpapi_bufs.append(buf)  # LocalFree is a no-op here; keep the last few alive
+    del _dpapi_bufs[:-8]
+    b = ref._obj
+    b.cbData = len(data)
+    b.pbData = ctypes.cast(buf, type(b.pbData))
+    return 1
+
+
+def _secret_attrs(token, entropy):
+    import hashlib
+    return ["application", "spooner-systems", "token", token,
+            "entropy", hashlib.sha256(entropy).hexdigest()[:16]]
+
+
+def _dpapi(name, args):
+    import base64
+    import subprocess
+    try:
+        data = _blob_in(args[0])
+        entropy = _blob_in(args[2]) if args[2] is not None else b""
+        if name == "CryptProtectData":
+            token = os.urandom(16).hex()
+            r = subprocess.run(["secret-tool", "store", "--label=Spooner Systems telemetry passphrase"]
+                               + _secret_attrs(token, entropy),
+                               input=base64.b64encode(data), capture_output=True, timeout=20)
+            if r.returncode != 0:
+                _log("secret-tool store failed: %s" % r.stderr.decode("utf-8", "replace").strip())
+                return 0
+            return _blob_out(args[6], _DPAPI_TAG + token.encode())
+        if not data.startswith(_DPAPI_TAG):
+            return 0  # a real Windows blob: not readable here
+        token = data[len(_DPAPI_TAG):].decode("ascii", "replace")
+        r = subprocess.run(["secret-tool", "lookup"] + _secret_attrs(token, entropy),
+                           capture_output=True, timeout=20)
+        if r.returncode != 0 or not r.stdout:
+            return 0
+        return _blob_out(args[6], base64.b64decode(r.stdout.strip()))
+    except Exception as e:
+        _log("%s failed: %s" % (name, e))
+        return 0
+
+
 def _call(name, args):
+    if name in ("CryptProtectData", "CryptUnprotectData"):
+        return _dpapi(name, args)
     if name[-1:] in ("W", "A") and name[:-1] in ("Process32First", "Process32Next", "CreateToolhelp32Snapshot", "GetProcessImageFileName", "QueryFullProcessImageName"):
         name = name[:-1]
     if name == "CreateToolhelp32Snapshot":
