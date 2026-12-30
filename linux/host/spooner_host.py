@@ -25,7 +25,26 @@ import subprocess
 import sys
 import time
 
-os.environ.setdefault("GDK_BACKEND", "x11")  # xdotool (keys, game check) speaks X
+# On a Wayland desktop with gtk-layer-shell, the dash is a layer-shell panel
+# (like an on-screen keyboard): KWin never gives it the focus and a touch stays
+# a touch, so the game keeps its keyboard and its captured mouse. xdotool (keys,
+# game check, mining) still reaches the game through XWayland. SPOONER_X11=1,
+# or no layer-shell: an X11 window as before.
+def _want_layer():
+    if os.environ.get("SPOONER_X11") or not os.environ.get("WAYLAND_DISPLAY"):
+        return False
+    try:
+        import gi as _gi
+        return bool(_gi.Repository.get_default().enumerate_versions("GtkLayerShell"))
+    except Exception:
+        return False
+
+
+LAYER = _want_layer()
+if LAYER:
+    os.environ["GDK_BACKEND"] = "wayland"
+else:
+    os.environ.setdefault("GDK_BACKEND", "x11")  # xdotool (keys, game check) speaks X
 # WebKit's GPU process otherwise tries a GBM/DMABUF buffer even under X11 and
 # draws nothing (black window): keep it off the dmabuf path.
 os.environ.setdefault("WEBKIT_DISABLE_DMABUF_RENDERER", "1")
@@ -35,6 +54,12 @@ import gi
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 from gi.repository import GLib, Gdk, Gio, Gtk  # noqa: E402
+gi.require_version("GdkX11", "3.0")
+from gi.repository import GdkX11  # noqa: E402,F401  (GdkWindow.get_xid, for take_keys)
+
+if LAYER:
+    gi.require_version("GtkLayerShell", "0.1")
+    from gi.repository import GtkLayerShell  # noqa: E402
 
 gi.require_version("WebKit2", "4.1")
 from gi.repository import WebKit2  # noqa: E402
@@ -154,6 +179,26 @@ def game_window():
     if game_in_front() is None:
         return None
     return xdotool("getactivewindow") or None
+
+
+def find_game_window():
+    # the game's X window id, in front or not (XWayland: the RSI Launcher's
+    # Wine must not get WAYLAND_DISPLAY), else None. The game has a small
+    # "Star Citizen" window besides the real one ("Star Citizen "): take the largest
+    best, area = None, 0
+    for cls in ("starcitizen", "CryENGINE"):
+        for wid in xdotool("search", "--class", cls).split():
+            geo = xdotool("getwindowgeometry", "--shell", wid)
+            v = dict(l.split("=", 1) for l in geo.splitlines() if "=" in l)
+            try:
+                a = int(v.get("WIDTH", 0)) * int(v.get("HEIGHT", 0))
+            except ValueError:
+                a = 0
+            if a > area:
+                best, area = wid, a
+        if best:
+            break
+    return best if area > 10000 else None
 
 
 class Host:
@@ -320,6 +365,8 @@ class Host:
             self.win.set_opacity(max(0.2, min(1.0, msg.get("a", 100) / 100.0)))
         elif t == "pin":
             self.win.set_keep_above(bool(msg.get("on")))
+        elif t == "drag" and LAYER:
+            pass  # a layer-shell panel stays where it is anchored
         elif t == "drag":
             d = Gdk.Display.get_default()
             seat = d.get_default_seat()
@@ -331,6 +378,8 @@ class Host:
             self.browse(msg.get("start", ""))
         elif t == "shape":
             self.shape(msg.get("v"))
+        elif t == "keys":
+            self.take_keys(bool(msg.get("on")))
         elif t == "scan-want":
             # the page says you're scanning (MINING tab) / at a refinery
             self.mine.Wanted = bool(msg.get("on"))
@@ -343,10 +392,57 @@ class Host:
                     "overlay-set", "overlay-test", "panelsize", "popsee"):
             pass  # the game overlay, the scan label and pop-outs are not ported yet
 
+    def _on_focus_in(self, *_):
+        if not self.typing:
+            GLib.timeout_add(250, self._give_back)
+        return False
+
+    def _give_back(self):
+        if self.typing:
+            return False
+        gw = self.win.get_window()
+        me = str(gw.get_xid()) if gw is not None and hasattr(gw, "get_xid") else ""
+        game = find_game_window()
+        if game and game != me and xdotool("getactivewindow") == me:
+            xdotool("windowactivate", game)
+        return False
+
+    # a text box in the page has the focus (on) or lost it (off): as the C#
+    # TakeKeys, take the keyboard only for typing, then give it back to the
+    # window that had it (the game)
+    def take_keys(self, on):
+        if LAYER:
+            # the panel asks for the keyboard while you type, then lets go: KWin
+            # gives it back to the window that had it (the game)
+            self.typing = on
+            GtkLayerShell.set_keyboard_mode(self.win, GtkLayerShell.KeyboardMode.EXCLUSIVE if on else GtkLayerShell.KeyboardMode.NONE)
+            print("typing: keyboard %s" % ("taken for a text box" if on else "handed back"), file=sys.stderr)
+            return
+        gw = self.win.get_window()
+        me = str(gw.get_xid()) if gw is not None and hasattr(gw, "get_xid") else ""
+        self.typing = on
+        if on:
+            fg = xdotool("getactivewindow")
+            if fg and fg != me:
+                self.typing_from = fg
+            self.win.set_accept_focus(True)
+            if me:
+                xdotool("windowactivate", me)
+            print("typing: keyboard taken from the game for a text box", file=sys.stderr)
+        else:
+            self.win.set_accept_focus(False)
+            back = self.typing_from or find_game_window()
+            self.typing_from = None
+            if back and xdotool("getactivewindow") in (me, ""):
+                xdotool("windowactivate", back)
+            print("typing: keyboard handed back", file=sys.stderr)
+
     # SCREEN SHAPE > VERTICAL/HORIZONTAL: the page stands its layout up and the
     # window follows, long side 720-4000, short side 400-1080 (as the C# host)
     def shape(self, v):
-        if v == "v":
+        if LAYER and v in ("v", "h"):
+            pass  # anchored to the monitor's edges: the page re-lays itself out
+        elif v == "v":
             self.win.unmaximize()
             self.win.resize(720, 2560)
         elif v == "h":
@@ -384,6 +480,26 @@ class Host:
         self.win.set_title(self.name)
         self.win.connect("destroy", lambda *_: self.quit())
         self.win.connect("key-press-event", self._on_key)
+        self.typing_from = None
+        self.typing = False
+        if LAYER:
+            # as the C# host (WS_EX_NOACTIVATE): no keyboard unless a text box asks
+            GtkLayerShell.init_for_window(self.win)
+            GtkLayerShell.set_namespace(self.win, "spooner-systems")
+            GtkLayerShell.set_layer(self.win, GtkLayerShell.Layer.OVERLAY)
+            for edge in (GtkLayerShell.Edge.LEFT, GtkLayerShell.Edge.RIGHT,
+                         GtkLayerShell.Edge.TOP, GtkLayerShell.Edge.BOTTOM):
+                GtkLayerShell.set_anchor(self.win, edge, True)
+            GtkLayerShell.set_exclusive_zone(self.win, -1)
+            GtkLayerShell.set_keyboard_mode(self.win, GtkLayerShell.KeyboardMode.NONE)
+        else:
+            # as the C# host (WS_EX_NOACTIVATE, WM_MOUSEACTIVATE): a touch on the dash
+            # must not take the keyboard from the game; only a text box does (keys)
+            self.win.set_accept_focus(False)
+            self.win.set_focus_on_map(False)
+            self.win.set_type_hint(Gdk.WindowTypeHint.DOCK)
+            # KWin still hands an XWayland window the focus on a touch, so give it back
+            self.win.connect("focus-in-event", self._on_focus_in)
         self.web = WebKit2.WebView()
         st = self.web.get_settings()
         st.set_enable_write_console_messages_to_stdout(True)
@@ -414,7 +530,17 @@ class Host:
                     break
         elif mode == "fill":
             fill = 0
-        if fill is not None:
+        if LAYER:
+            # anchored to all four edges: it fills the monitor it is put on
+            if fill is not None:
+                GtkLayerShell.set_monitor(self.win, screens[fill])
+            else:
+                for edge in (GtkLayerShell.Edge.LEFT, GtkLayerShell.Edge.TOP,
+                             GtkLayerShell.Edge.RIGHT, GtkLayerShell.Edge.BOTTOM):
+                    GtkLayerShell.set_anchor(self.win, edge, edge in (GtkLayerShell.Edge.LEFT, GtkLayerShell.Edge.TOP))
+                self.win.set_default_size(*((720, 2560) if self.cfg.get("shape") == "v" else (2560, 720)))
+            print("window: layer-shell panel on %s" % (screens[fill].get_model() if fill is not None else "the default monitor"), file=sys.stderr)
+        elif fill is not None:
             self.win.fullscreen_on_monitor(disp.get_default_screen(), fill)
         else:
             # the Corsair Xeneon Edge's own 2560x720, 32:9 like the dash is drawn for
@@ -422,7 +548,9 @@ class Host:
             # this WM ignores the default size for a 32:9 window: set it once mapped
             GLib.timeout_add(200, self._fit_xeneon)
         shape = self.cfg.get("shape")
-        if shape == "v":
+        if LAYER:
+            pass
+        elif shape == "v":
             self.win.resize(720, 2560)
         elif shape == "h":
             self.win.resize(2560, 720)
