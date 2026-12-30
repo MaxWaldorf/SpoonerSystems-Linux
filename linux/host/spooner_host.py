@@ -181,6 +181,43 @@ def game_window():
     return xdotool("getactivewindow") or None
 
 
+# openurl: the sign-in pages (Twitch, Discord), the party server and the
+# Settings links, opened in the person's own browser. The same list as the C#
+# UrlFrom: nothing else is opened.
+_OPEN_HOSTS = ("id.twitch.tv", "discord.com", "party.citizenspooner.com", "uexcorp.space")
+_OPEN_EXACT = ("https://discord.gg/SpoonerCrew", "https://www.twitch.tv/citizenspooner",
+               "https://streamelements.com/citizenspooner/tip")
+
+
+def url_allowed(url):
+    from urllib.parse import urlsplit
+    try:
+        u = urlsplit(str(url))
+    except ValueError:
+        return None
+    h = (u.hostname or "").lower()
+    if u.scheme == "https" and h in _OPEN_HOSTS:
+        return u.geturl()
+    if u.geturl() in _OPEN_EXACT:
+        return u.geturl()
+    if u.scheme == "http" and h in ("127.0.0.1", "localhost"):  # a test party server
+        return u.geturl()
+    return None
+
+
+def open_in_browser(url):
+    u = url_allowed(url)
+    if not u:
+        print("openurl: refused %r" % (url,), file=sys.stderr)
+        return
+    try:
+        Gio.AppInfo.launch_default_for_uri(u, None)
+        from urllib.parse import urlsplit
+        print("page opened in the browser: " + (urlsplit(u).hostname or ""), file=sys.stderr)
+    except GLib.Error as e:
+        print("could not open the browser: %s" % e.message, file=sys.stderr)
+
+
 def find_game_window():
     # the game's X window id, in front or not (XWayland: the RSI Launcher's
     # Wine must not get WAYLAND_DISPLAY), else None. The game has a small
@@ -327,7 +364,8 @@ class Host:
 
     def _scanner_state(self):
         # as the C# TellHost: the page shows MINING > AUTO-READ when scanner is true
-        self._say(json.dumps({"type": "host", "scanner": True, "rocks": True,
+        # browser: the page asks for sign-in pages with openurl (as the C# host)
+        self._say(json.dumps({"type": "host", "browser": True, "scanner": True, "rocks": True,
                               "scan": bool(self.mine.Enabled)}))
 
     def _wire_mining(self):
@@ -372,6 +410,8 @@ class Host:
             seat = d.get_default_seat()
             src, x, y, _m = seat.get_pointer()
             self.win.begin_move_drag(1, int(x), int(y), 0)
+        elif t == "openurl":
+            open_in_browser(msg.get("url", ""))
         elif t == "quit":
             self.quit()
         elif t == "browse":
@@ -391,6 +431,17 @@ class Host:
         elif t in ("scan-ov", "scan-ov-test", "scan-label",
                     "overlay-set", "overlay-test", "panelsize", "popsee"):
             pass  # the game overlay, the scan label and pop-outs are not ported yet
+
+    def _tell_host(self):
+        if getattr(self, "mine", None) is not None:
+            self._scanner_state()
+        return False
+
+    def _on_create(self, _web, action):
+        req = action.get_request() if action is not None else None
+        if req is not None:
+            open_in_browser(req.get_uri())
+        return None
 
     def _on_focus_in(self, *_):
         if not self.typing:
@@ -512,6 +563,12 @@ class Host:
         probe = os.environ.get("SPOONER_PROBE")
         if probe:
             self.web.connect("load-changed", lambda w, e: w.run_javascript(open(probe).read()) if e == WebKit2.LoadEvent.FINISHED else None)
+        # window.open (a page that did not get browser: true): no popup window in
+        # the dash, the same allowed pages go to the browser, the rest nowhere
+        self.web.connect("create", self._on_create)
+        # as the C# TellHost after a navigation: the page learns what this host can
+        # do (browser, scanner) once its scripts listen; the one sent at start is lost
+        self.web.connect("load-changed", lambda w, e: e == WebKit2.LoadEvent.FINISHED and [GLib.timeout_add(ms, self._tell_host) for ms in (600, 2500)])
         self.win.add(self.web)
         self.start_service()
         self._wire_mining()
