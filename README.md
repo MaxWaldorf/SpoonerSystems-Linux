@@ -33,6 +33,10 @@ It needs:
   then a layer-shell panel that never takes the game's focus (see below).
   Without it, or with `SPOONER_X11=1`, the host is an X11 window
   (`GDK_BACKEND=x11`), as before.
+- `python-fonttools` with brotli (optional): the overlay's banner uses the
+  page's Barlow Semi Condensed, unpacked once from WOFF2 to TTF in
+  `~/.cache/spooner-systems/fonts` (Pango can't read WOFF2). Without it the
+  banner uses a system font.
 - `secret-tool` and a Secret Service (KWallet, GNOME Keyring) to keep a
   telemetry passphrase you type in the dash; the one in the game's own
   settings is read without it.
@@ -54,14 +58,14 @@ It needs:
 | `see` / `pin` / `drag` / `quit` / `browse` messages | window opacity / keep-above / move / quit / GTK folder picker |
 | `Windows.Media.Ocr` (mining auto-read) | `linux/host/mining.py` with tesseract (`linux/tessdata/eng.traineddata`) |
 | `WS_EX_NOACTIVATE` (a touch never takes the game's focus) + `TakeKeys` (a text box does, then hands it back) | Wayland: a gtk-layer-shell panel, keyboard mode NONE, EXCLUSIVE while the page's `keys` says a text box has the focus; a touch stays a touch, so the game keeps its keyboard and captured mouse. X11 fallback: accept-focus off, dock type hint, focus handed back to the game after a touch |
+| `GameOverlay` (the see-through banner over the game: invites, beacons, refinery orders) | `linux/host/overlay.py`: a gtk-layer-shell surface on the overlay layer, top middle of the game's monitor, keyboard mode NONE and an empty input region (clicks go to the game), drawn with cairo and Pango in the page's Barlow Semi Condensed; `overlay`, `overlay-done`, `overlay-test`, `overlay-set` as on Windows, settings in `data/window.json`. `SPOONER_OVERLAY_TEST=1` shows a sample over any window |
 | always-on-top over a fullscreen game | KWin window rule (layer=overlay, title "Spooner Systems"); the rule is in `linux/kwinrulesrc.snippet`, append it to `~/.config/kwinrulesrc` (X11 window only: the layer-shell panel is on the overlay layer by itself) |
 
 ## Not ported yet
 
-- **Game overlay** (the see-through banner over the game): needs an
-  override-redirect ARGB window (X11) or a layer-shell/overlay portal
-  (Wayland). The page's `overlay-set`/`overlay-test` messages are accepted
-  and ignored for now.
+- **Game overlay on X11**: only the Wayland host (gtk-layer-shell) has it;
+  the X11 window still ignores the page's overlay messages. The mining scan
+  label and the guide labels (`scan-ov`, `scan-label`, `guide`) are not ported.
 - **Cockpit lock** (`ClipCursor`): X11 cursor confinement not wired yet.
 - **Tray icon**: not wired (AppIndicator when available).
 - **Hidden from OBS** (`SetWindowDisplayAffinity`): no X11 equivalent.

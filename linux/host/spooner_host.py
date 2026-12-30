@@ -66,6 +66,8 @@ from gi.repository import WebKit2  # noqa: E402
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import mining  # noqa: E402  (the mining OCR scanner, same folder)
+if LAYER:
+    import overlay  # noqa: E402  (the game overlay, a layer-shell surface; Wayland only)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))  # the repo, not linux/
@@ -238,6 +240,31 @@ def find_game_window():
     return best if area > 10000 else None
 
 
+def game_monitor():
+    # the Gdk monitor Star Citizen is on (the overlay goes there), else the
+    # largest monitor that isn't the 2560x720 dash
+    disp = Gdk.Display.get_default()
+    mons = [disp.get_monitor(i) for i in range(disp.get_n_monitors())]
+    wid = find_game_window()
+    if wid:
+        v = dict(l.split("=", 1) for l in xdotool("getwindowgeometry", "--shell", wid).splitlines() if "=" in l)
+        try:
+            cx = int(v["X"]) + int(v["WIDTH"]) // 2
+            cy = int(v["Y"]) + int(v["HEIGHT"]) // 2
+            for m in mons:
+                g = m.get_geometry()
+                if g.x <= cx < g.x + g.width and g.y <= cy < g.y + g.height:
+                    return m
+        except (KeyError, ValueError):
+            pass
+    best, area = None, -1
+    for m in mons:
+        g = m.get_geometry()
+        if (g.width, g.height) != (2560, 720) and g.width * g.height > area:
+            best, area = m, g.width * g.height
+    return best
+
+
 class Host:
     def __init__(self):
         self.cfg = {}
@@ -365,8 +392,13 @@ class Host:
     def _scanner_state(self):
         # as the C# TellHost: the page shows MINING > AUTO-READ when scanner is true
         # browser: the page asks for sign-in pages with openurl (as the C# host)
-        self._say(json.dumps({"type": "host", "browser": True, "scanner": True, "rocks": True,
-                              "scan": bool(self.mine.Enabled)}))
+        caps = {"type": "host", "browser": True, "scanner": True, "rocks": True,
+                "scan": bool(self.mine.Enabled)}
+        if getattr(self, "overlay", None) is not None:
+            # as the C# TellHost: the page shows Settings > ON-SCREEN NOTIFICATIONS
+            caps["overlay"] = bool(self.cfg.get("overlay", True))
+            caps["ovsize"] = self._ovsize()
+        self._say(json.dumps(caps))
 
     def _wire_mining(self):
         m = self.mine = mining.MiningScanner(game_window,
@@ -428,6 +460,14 @@ class Host:
             # MINING > AUTO-READ, from the main window or MINING in its own
             self.mine.Enabled = bool(msg.get("on"))
             self._scanner_state()
+        elif t == "overlay" and self.overlay is not None:
+            self.overlay.show_note(msg)
+        elif t == "overlay-done" and self.overlay is not None:
+            self.overlay.done(str(msg.get("id") or ""))
+        elif t == "overlay-test" and self.overlay is not None:
+            self.overlay.test()
+        elif t == "overlay-set" and self.overlay is not None:
+            self.overlay_set(msg)
         elif t in ("scan-ov", "scan-ov-test", "scan-label",
                     "overlay-set", "overlay-test", "panelsize", "popsee"):
             pass  # the game overlay, the scan label and pop-outs are not ported yet
@@ -490,6 +530,31 @@ class Host:
 
     # SCREEN SHAPE > VERTICAL/HORIZONTAL: the page stands its layout up and the
     # window follows, long side 720-4000, short side 400-1080 (as the C# host)
+    def _ovsize(self):
+        sz = self.cfg.get("overlaySize", "m")
+        return sz if sz in ("s", "m", "l") else "m"
+
+    def _save_cfg(self):
+        try:
+            with open(WINDOW_JSON, "w") as f:
+                json.dump(self.cfg, f)
+        except OSError:
+            pass
+
+    # Settings > ON-SCREEN NOTIFICATIONS, as the C# overlay-set: on/off and the
+    # size, kept in data/window.json (overlay, overlaySize) like the C# settings
+    def overlay_set(self, msg):
+        on, sz = msg.get("on"), msg.get("size")
+        if isinstance(on, bool) or str(on) in ("True", "False", "true", "false"):
+            self.cfg["overlay"] = on if isinstance(on, bool) else str(on).lower() == "true"
+        if sz in ("s", "m", "l"):
+            self.cfg["overlaySize"] = sz
+        self._save_cfg()
+        self.overlay.On = bool(self.cfg.get("overlay", True))
+        self.overlay.rescale(overlay.SIZES[self._ovsize()])
+        print("game overlay %s, size %s (chosen in the app)" % ("on" if self.overlay.On else "off", self._ovsize()), file=sys.stderr)
+        self._scanner_state()
+
     def shape(self, v):
         if LAYER and v in ("v", "h"):
             pass  # anchored to the monitor's edges: the page re-lays itself out
@@ -571,6 +636,14 @@ class Host:
         self.web.connect("load-changed", lambda w, e: e == WebKit2.LoadEvent.FINISHED and [GLib.timeout_add(ms, self._tell_host) for ms in (600, 2500)])
         self.win.add(self.web)
         self.start_service()
+        self.overlay = None
+        if LAYER:
+            n = overlay.load_fonts(os.path.join(ROOT, "app"))
+            self.overlay = overlay.GameOverlay(lambda: game_in_front() is not None, game_monitor,
+                                               lambda s: print("[overlay] " + s, file=sys.stderr))
+            self.overlay.On = bool(self.cfg.get("overlay", True))
+            self.overlay.rescale(overlay.SIZES[self._ovsize()])
+            print("game overlay %s, size %s (%d font files)" % ("on" if self.overlay.On else "off", self._ovsize(), n), file=sys.stderr)
         self._wire_mining()
         self._log_off = os.path.getsize(SERVER_LOG) if os.path.exists(SERVER_LOG) else 0
         GLib.timeout_add(2000, self._tail_logs)
