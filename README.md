@@ -7,7 +7,7 @@ ship models, only the Windows shell is replaced. Not affiliated with, endorsed
 or supported by CitizenSpooner or Cloud Imperium. Spooner Systems, Star
 Citizen and their names belong to their respective owners.
 
-Port of the Windows beta, currently tracking upstream **0.2.8**. Nothing in
+Port of the Windows beta, currently tracking upstream **0.2.13**. Nothing in
 `app/`, `server/`, `models/`, `data/` or `keybinds/` was changed by the port:
 updates are taken from the upstream tags as-is. Only the Windows shell was
 replaced.
