@@ -45,9 +45,27 @@ if LAYER:
     os.environ["GDK_BACKEND"] = "wayland"
 else:
     os.environ.setdefault("GDK_BACKEND", "x11")  # xdotool (keys, game check) speaks X
+
+
 # WebKit's GPU process otherwise tries a GBM/DMABUF buffer even under X11 and
-# draws nothing (black window): keep it off the dmabuf path.
-os.environ.setdefault("WEBKIT_DISABLE_DMABUF_RENDERER", "1")
+# draws nothing (black window): keep it off the dmabuf path. The layer-shell
+# panel does draw with it: "dmabuf" in data/window.json turns it on there, true or
+# the render node to use (a /dev/dri/by-path link: renderD numbers can change). It takes far less CPU (no frame
+# is copied back from the GPU) but more GPU, so it is not the default.
+def _dmabuf():
+    try:
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "data", "window.json")) as f:
+            return json.load(f).get("dmabuf", False)
+    except Exception:
+        return False
+
+
+_dma = _dmabuf() if LAYER else False
+if _dma:
+    if isinstance(_dma, str):
+        os.environ.setdefault("WEBKIT_WEB_RENDER_DEVICE_FILE", os.path.realpath(_dma))
+else:
+    os.environ.setdefault("WEBKIT_DISABLE_DMABUF_RENDERER", "1")
 
 import gi
 
@@ -121,6 +139,52 @@ EXTRA = """
     if (dr && !dr.classList.contains('open') && h) h.click();
   });
 })();
+"""
+
+# Less CPU (and GPU, with fps3d), the page's own files untouched. Any change on the page redraws
+# the whole panel, so what moves all the time is made to move less often:
+# - the heartbeat line and the live bars go at about 30 steps a second, not at the
+#   screen's rate;
+# - only if asked, with "fps3d" in data/window.json: animation frames (the 3D ships,
+#   the pilot, the fleet) come that many times a second, at the full rate for 3 s
+#   after a touch. Not while the map shows: it keeps its own rate, and takes slow
+#   frames for a slow PC and halves its resolution. Without it the 3D keeps the
+#   page's own rate (24 to 30), as on Windows.
+SAVER = """
+(function(FPS){
+  if (window.__spoonerSaver) return;
+  window.__spoonerSaver = true;
+  var s = document.createElement('style');
+  s.textContent = '.ecgg{animation-timing-function:steps(30)!important}' +
+    '.meter .f,.meter .mk,.vt .ring .fg,.hpring .fg,.pm .bar u s,.minivit div i,' +
+    '.sp .qn-bar i:not(.run){transition-timing-function:steps(12)!important}';
+  document.documentElement.appendChild(s);
+  if (!(FPS > 0)) return;
+  var raf = window.requestAnimationFrame.bind(window), caf = window.cancelAnimationFrame.bind(window);
+  var q = new Map(), id = 1e9, last = 0, armed = 0, touched = -1e9;
+  ['pointerdown', 'pointermove', 'wheel'].forEach(function(n){
+    window.addEventListener(n, function(){ touched = performance.now(); }, {capture: true, passive: true});
+  });
+  function full(t){
+    if (t - touched < 3000) return true;
+    var m = document.querySelector('.mp-gl canvas');
+    return !!(m && m.offsetParent);
+  }
+  function tick(t){
+    armed = 0;
+    if (t - last < 1000 / FPS - 4 && !full(t)) { armed = raf(tick); return; }
+    last = t;
+    var r = Array.from(q.keys());
+    r.forEach(function(k){
+      var f = q.get(k);
+      if (!f) return;  // cancelled by a callback before it
+      q.delete(k);
+      try { f(t); } catch (e) { setTimeout(function(){ throw e; }); }
+    });
+  }
+  window.requestAnimationFrame = function(f){ q.set(++id, f); if (!armed) armed = raf(tick); return id; };
+  window.cancelAnimationFrame = function(i){ if (!q.delete(i)) caf(i); };
+})(%s);
 """
 
 # Star Citizen's key names (as the page and the service send them) -> xdotool keysyms.
@@ -622,9 +686,13 @@ class Host:
         ucm = self.web.get_user_content_manager()
         ucm.register_script_message_handler("spooner")
         ucm.connect("script-message-received::spooner", self.on_message)
+        try:
+            saver = SAVER % float(self.cfg.get("fps3d", 0))
+        except (TypeError, ValueError):
+            saver = SAVER % 0
         # the page reads window.chrome.webview when its module runs, so the
         # bridge goes in at commit, before any script of the page
-        self.web.connect("load-changed", lambda w, e: w.run_javascript(BRIDGE + EXTRA) if e in (WebKit2.LoadEvent.COMMITTED, WebKit2.LoadEvent.FINISHED) else None)
+        self.web.connect("load-changed", lambda w, e: w.run_javascript(BRIDGE + saver + EXTRA) if e in (WebKit2.LoadEvent.COMMITTED, WebKit2.LoadEvent.FINISHED) else None)
         probe = os.environ.get("SPOONER_PROBE")
         if probe:
             self.web.connect("load-changed", lambda w, e: w.run_javascript(open(probe).read()) if e == WebKit2.LoadEvent.FINISHED else None)

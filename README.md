@@ -61,6 +61,22 @@ It needs:
 | `GameOverlay` (the see-through banner over the game: invites, beacons, refinery orders) | `linux/host/overlay.py`: a gtk-layer-shell surface on the overlay layer, top middle of the game's monitor, keyboard mode NONE and an empty input region (clicks go to the game), drawn with cairo and Pango in the page's Barlow Semi Condensed; `overlay`, `overlay-done`, `overlay-test`, `overlay-set` as on Windows, settings in `data/window.json`. `SPOONER_OVERLAY_TEST=1` shows a sample over any window |
 | always-on-top over a fullscreen game | KWin window rule (layer=overlay, title "Spooner Systems"); the rule is in `linux/kwinrulesrc.snippet`, append it to `~/.config/kwinrulesrc` (X11 window only: the layer-shell panel is on the overlay layer by itself) |
 
+## GPU and CPU use
+
+Any change on the page redraws the whole panel, so the host makes what moves all
+the time move less often (`SAVER` in `linux/host/spooner_host.py`; the page's
+own files are untouched). Two optional keys in `data/window.json`, read at start:
+
+- `"fps3d"`: caps the 3D views at that many frames a second (e.g. `15`) when
+  nobody touches the dash; a touch brings the full rate back for 3 s. Less GPU,
+  less smooth. Off by default. The map is left alone, it slows itself down when idle.
+- `"dmabuf"`: `true`, or the render node to use (e.g.
+  `"/dev/dri/by-path/pci-0000:13:00.0-render"`, to stay off the game's GPU; the
+  `renderD` numbers can change between boots). Wayland panel only. Frames are no longer copied
+  through the CPU: far less CPU, but more GPU. Off by default.
+
+*Settings > LITE MODE* in the dash goes further: still pictures, no 3D ships.
+
 ## Not ported yet
 
 - **Game overlay on X11**: only the Wayland host (gtk-layer-shell) has it;
