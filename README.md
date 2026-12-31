@@ -51,7 +51,7 @@ It needs:
 | DPAPI (`CryptProtectData`) for a typed telemetry passphrase | `linux/shims/win32.py`, the secret kept in the Secret Service with `secret-tool`; `telemetry-link.dat` holds only a reference |
 | `winreg` in the service (`page_file`) | `linux/shims/winreg.py`, raises; the service falls back to "unknown" |
 | `server/dash_server.pyc` run by `runtime/python/python.exe` | the same `.pyc`, run by `linux/run_service.py` under Python 3.13 (bytecode is portable; only its imports were not) |
-| `SendInput` scan codes | `xdotool` keydown/keyup, same names and same guards |
+| `SendInput` scan codes | `xdotool` keydown/keyup by keycode (key position, whatever the layout), same names and same guards |
 | `GetForegroundWindow` + `StarCitizen.exe` / `CryENGINE` | `xdotool getactivewindow` + `_NET_WM_PID` + `/proc/*/cmdline` |
 | `chrome.webview.postMessage` bridge | the same bridge, injected by the host (`window.chrome.webview`) |
 | window modes from `data/window.json` | same: fill a 2560x720 or 32:9 screen, else float |

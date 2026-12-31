@@ -10,7 +10,7 @@
 # modes from data/window.json (fill a 32:9 screen, or float).
 #
 # What a Linux host cannot do the Windows way, it does the Linux way:
-#   SendInput scan codes        -> xdotool (XTEST), keys by name
+#   SendInput scan codes        -> xdotool (XTEST), keys by position
 #   GetForegroundWindow + exe   -> xdotool active window + /proc
 #   ClipCursor (cockpit lock)   -> not ported yet (see README-LINUX.md)
 #   layered-window game overlay -> not ported yet
@@ -187,28 +187,31 @@ SAVER = """
 })(%s);
 """
 
-# Star Citizen's key names (as the page and the service send them) -> xdotool keysyms.
-KEYSYM = {
-    "escape": "Escape", "minus": "minus", "equals": "equal", "backspace": "BackSpace",
-    "tab": "Tab", "lbracket": "bracketleft", "rbracket": "bracketright", "enter": "Return",
-    "semicolon": "semicolon", "apostrophe": "apostrophe", "grave": "grave", "backslash": "backslash",
-    "comma": "comma", "period": "period", "slash": "slash", "space": "space", "capslock": "Caps_Lock",
-    "lctrl": "Control_L", "lshift": "Shift_L", "rshift": "Shift_R", "lalt": "Alt_L",
-    "rctrl": "Control_R", "ralt": "Alt_R",
-    "np_0": "KP_0", "np_1": "KP_1", "np_2": "KP_2", "np_3": "KP_3", "np_4": "KP_4",
-    "np_5": "KP_5", "np_6": "KP_6", "np_7": "KP_7", "np_8": "KP_8", "np_9": "KP_9",
-    "np_period": "KP_Decimal", "np_add": "KP_Add", "np_subtract": "KP_Subtract",
-    "np_multiply": "KP_Multiply", "np_divide": "KP_Divide", "np_enter": "KP_Enter",
-    "home": "Home", "up": "Up", "pgup": "Prior", "left": "Left", "right": "Right",
-    "end": "End", "down": "Down", "pgdn": "Next", "insert": "Insert", "delete": "Delete",
+# Star Citizen's key names (as the page and the service send them) -> X keycodes
+# (evdev code + 8). The names are positions on a US keyboard, as the scan codes
+# the C# host sends: by keysym, "w" on AZERTY would press the key where US has Z.
+# xdotool takes a number as a keycode, but "9" (Escape) would be the digit: by name.
+KEYCODE = {
+    "escape": "Escape", "minus": "20", "equals": "21", "backspace": "22",
+    "tab": "23", "lbracket": "34", "rbracket": "35", "enter": "36",
+    "semicolon": "47", "apostrophe": "48", "grave": "49", "backslash": "51",
+    "comma": "59", "period": "60", "slash": "61", "space": "65", "capslock": "66",
+    "lctrl": "37", "lshift": "50", "rshift": "62", "lalt": "64",
+    "rctrl": "105", "ralt": "108",
+    "np_7": "79", "np_8": "80", "np_9": "81", "np_subtract": "82",
+    "np_4": "83", "np_5": "84", "np_6": "85", "np_add": "86",
+    "np_1": "87", "np_2": "88", "np_3": "89", "np_0": "90", "np_period": "91",
+    "np_multiply": "63", "np_divide": "106", "np_enter": "104",
+    "home": "110", "up": "111", "pgup": "112", "left": "113", "right": "114",
+    "end": "115", "down": "116", "pgdn": "117", "insert": "118", "delete": "119",
+    "f11": "95", "f12": "96",
 }
-for _r in ("qwertyuiop", "asdfghjkl", "zxcvbnm"):
+for _first, _r in ((10, "1234567890"), (24, "qwertyuiop"), (38, "asdfghjkl"), (52, "zxcvbnm")):
     for _i, _c in enumerate(_r):
-        KEYSYM[_c] = _c
-for _i in range(10):
-    KEYSYM[str(_i)] = str(_i)
-for _i in range(1, 13):
-    KEYSYM["f%d" % _i] = "F%d" % _i
+        KEYCODE[_c] = str(_first + _i)
+for _i in range(1, 11):
+    KEYCODE["f%d" % _i] = str(66 + _i)
+MODIFIERS = tuple(KEYCODE[_m] for _m in ("lctrl", "rctrl", "lshift", "rshift", "lalt", "ralt"))
 
 
 def xdotool(*args):
@@ -398,9 +401,12 @@ class Host:
             why = "Star Citizen is not the window in front"
         elif not keys:
             why = "no keyboard key for it in LIVE"
-        toks = [KEYSYM.get(t.strip()) for t in (keys or "").lower().split("+")] if keys else []
+        toks = [KEYCODE.get(t.strip()) for t in (keys or "").lower().split("+")] if keys else []
         if why is None and (not toks or None in toks):
             why = "the key '%s' is not one the dash knows how to press" % keys
+        # modifiers down first: the game's own binds say "f6+lalt" (power down), and
+        # F6 before Alt can be taken for F6 alone (power up)
+        toks.sort(key=lambda t: t not in MODIFIERS)
         if why is None and time.monotonic() - self.last_press < 0.12:
             why = "too quick - one press at a time"
         self.last_press = time.monotonic()
