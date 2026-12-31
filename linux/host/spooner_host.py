@@ -10,8 +10,8 @@
 # modes from data/window.json (fill a 32:9 screen, or float).
 #
 # What a Linux host cannot do the Windows way, it does the Linux way:
-#   SendInput scan codes        -> xdotool (XTEST), keys by position
-#   GetForegroundWindow + exe   -> xdotool active window + /proc
+#   SendInput scan codes        -> a uinput keyboard (gamelink.py), else xdotool; by position
+#   GetForegroundWindow + exe   -> KWin (gamelink.py), else xdotool active window + /proc
 #   ClipCursor (cockpit lock)   -> not ported yet (see README-LINUX.md)
 #   layered-window game overlay -> not ported yet
 #   Windows.Media.Ocr scanner   -> tesseract (linux/host/mining.py)
@@ -83,6 +83,7 @@ gi.require_version("WebKit2", "4.1")
 from gi.repository import WebKit2  # noqa: E402
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import gamelink  # noqa: E402  (keys and the in-front check without X11)
 import mining  # noqa: E402  (the mining OCR scanner, same folder)
 if LAYER:
     import overlay  # noqa: E402  (the game overlay, a layer-shell surface; Wayland only)
@@ -214,6 +215,11 @@ for _i in range(1, 11):
 MODIFIERS = tuple(KEYCODE[_m] for _m in ("lctrl", "rctrl", "lshift", "rshift", "lalt", "ralt"))
 
 
+def evdev_code(tok):
+    # an X keycode is the kernel's + 8
+    return 1 if tok == "Escape" else int(tok) - 8
+
+
 def xdotool(*args):
     try:
         return subprocess.run(["xdotool"] + list(args), capture_output=True, text=True, timeout=3).stdout.strip()
@@ -221,8 +227,18 @@ def xdotool(*args):
         return ""
 
 
+FRONT = None  # gamelink.Front, once the host is built
+
+
 def game_in_front():
-    # "LIVE"/"PTU" when Star Citizen is the window in front, else None.
+    # "LIVE" when Star Citizen is the window in front, else None. KWin knows it for
+    # X11 and Wayland windows alike; without it, xdotool sees the X11 ones only.
+    if FRONT is not None and FRONT.game is not None:
+        return "LIVE" if FRONT.game else None
+    return x_game_in_front()
+
+
+def x_game_in_front():
     cls = xdotool("getactivewindow", "getwindowclassname")
     name = xdotool("getactivewindow", "getwindowname")
     if cls == "CryENGINE" or name == "Star Citizen":
@@ -245,7 +261,7 @@ def game_in_front():
 def game_window():
     # the X window id of the game when it is the window in front, else None
     # (the scanner grabs it with ImageMagick's import; XWayland, so it works)
-    if game_in_front() is None:
+    if x_game_in_front() is None:
         return None
     return xdotool("getactivewindow") or None
 
@@ -346,6 +362,7 @@ class Host:
         self.last_press = -10.0
         self.win = None
         self.web = None
+        self.keyboard = None
 
     # ---- the service ----------------------------------------------------
     def service_up(self):
@@ -389,6 +406,12 @@ class Host:
         except Exception:
             return True
 
+    def key(self, tok, down):
+        if self.keyboard is not None and self.keyboard.dev is not None:
+            self.keyboard.key(evdev_code(tok), down)
+        else:
+            xdotool("keydown" if down else "keyup", tok)
+
     def press(self, msg):
         action = msg.get("action", "")
         hold = int(msg.get("hold", 60))
@@ -413,11 +436,11 @@ class Host:
         ok = why is None
         if ok:
             for t in toks:
-                xdotool("keydown", t)
+                self.key(t, True)
                 time.sleep(0.025)
             time.sleep(max(0.03, min(hold, 600) / 1000.0))
             for t in reversed(toks):
-                xdotool("keyup", t)
+                self.key(t, False)
         reply = {"type": "pressed", "action": action, "ok": ok, "why": why or ""}
         self.say(json.dumps(reply))
         print(("pressed " if ok else "did not press ") + action + (" - " + why if why else ""), file=sys.stderr)
@@ -657,11 +680,17 @@ class Host:
             self.say(json.dumps({"type": "browsed", "path": chosen}))
 
     def quit(self):
+        if FRONT is not None:
+            FRONT.close()
         self.stop_service()
         Gtk.main_quit()
 
     # ---- the window ------------------------------------------------------
     def build(self):
+        global FRONT
+        log = lambda s: print("[game] " + s, file=sys.stderr)  # noqa: E731
+        FRONT = gamelink.Front(log)
+        self.keyboard = gamelink.Keyboard({evdev_code(t) for t in KEYCODE.values()}, log)
         self.win = Gtk.Window(title=self.name)
         self.win.set_title(self.name)
         self.win.connect("destroy", lambda *_: self.quit())

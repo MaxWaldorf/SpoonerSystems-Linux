@@ -24,7 +24,10 @@ It needs:
 - `python3` with PyGObject and WebKit2 4.1 (the system ones; the host window)
 - `linux/.venv` with Python 3.13 + grpcio + protobuf (the service; made with
   `uv venv --python 3.13 linux/.venv && uv pip install --python linux/.venv/bin/python grpcio protobuf`)
-- `xdotool` (keybind presses and the "is Star Citizen in front" check)
+- `python-evdev` and write access to `/dev/uinput` (optional, recommended): key
+  presses go through a virtual keyboard, which a native Wayland game gets too
+- `xdotool` (the mining reader; also key presses without the above, and the "is
+  Star Citizen in front" check outside KWin)
 - `tesseract` data for the mining reader (bundled in `linux/tessdata/`)
 - an X display (`DISPLAY`) for xdotool, which reaches the game through
   XWayland. The host picks up the current `/run/user/<uid>/xauth_*` file by
@@ -51,8 +54,8 @@ It needs:
 | DPAPI (`CryptProtectData`) for a typed telemetry passphrase | `linux/shims/win32.py`, the secret kept in the Secret Service with `secret-tool`; `telemetry-link.dat` holds only a reference |
 | `winreg` in the service (`page_file`) | `linux/shims/winreg.py`, raises; the service falls back to "unknown" |
 | `server/dash_server.pyc` run by `runtime/python/python.exe` | the same `.pyc`, run by `linux/run_service.py` under Python 3.13 (bytecode is portable; only its imports were not) |
-| `SendInput` scan codes | `xdotool` keydown/keyup by keycode (key position, whatever the layout), same names and same guards |
-| `GetForegroundWindow` + `StarCitizen.exe` / `CryENGINE` | `xdotool getactivewindow` + `_NET_WM_PID` + `/proc/*/cmdline` |
+| `SendInput` scan codes | a `/dev/uinput` keyboard (`linux/host/gamelink.py`), else `xdotool` keydown/keyup by keycode; key position, whatever the layout, same names and same guards |
+| `GetForegroundWindow` + `StarCitizen.exe` / `CryENGINE` | a small KWin script telling the active window over D-Bus (`linux/host/gamelink.py`), else `xdotool getactivewindow` + `_NET_WM_PID` + `/proc/*/cmdline` |
 | `chrome.webview.postMessage` bridge | the same bridge, injected by the host (`window.chrome.webview`) |
 | window modes from `data/window.json` | same: fill a 2560x720 or 32:9 screen, else float |
 | `see` / `pin` / `drag` / `quit` / `browse` messages | window opacity / keep-above / move / quit / GTK folder picker |
@@ -94,10 +97,11 @@ own files are untouched). Two optional keys in `data/window.json`, read at start
 
 The game runs under Proton or Wine; its telemetry (TCP 2942, and gRPC 50051 on
 5.0) is on 127.0.0.1 like on Windows, once *Game Telemetry* is on in the game's
-Options (COMMS, FOIP, VR & HEAD TRACKING). Its window must be an XWayland
-window (class `CryENGINE`, or `starcitizen.exe` under Wine) for the in-front
-check, the key presses and the mining reader. A Wine build with the Wayland
-driver (e.g. wine-tkg `experimental-wayland` runners) makes it a native Wayland
-window that xdotool cannot see: start the launcher without `WAYLAND_DISPLAY`
+Options (COMMS, FOIP, VR & HEAD TRACKING). On KDE, with
+`python-evdev`, the key presses and the in-front check work whether the game is an
+XWayland window or a native Wayland one (a Wine build with the Wayland driver, e.g.
+wine-tkg `experimental-wayland` runners). The mining reader still needs an XWayland
+window (class `CryENGINE`, or `starcitizen.exe` under Wine), and so does everything
+else on other desktops: start the launcher without `WAYLAND_DISPLAY`
 (`env -u WAYLAND_DISPLAY wine ...`) and Wine falls back to X11. Borderless
 only, as on Windows, for the overlay once it is ported.
