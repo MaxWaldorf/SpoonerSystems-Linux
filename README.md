@@ -7,7 +7,7 @@ ship models, only the Windows shell is replaced. Not affiliated with, endorsed
 or supported by CitizenSpooner or Cloud Imperium. Spooner Systems, Star
 Citizen and their names belong to their respective owners.
 
-Port of the Windows beta, currently tracking upstream **0.2.14**. `app/`,
+Port of the Windows beta, currently tracking upstream **0.2.16**. `app/`,
 `server/`, `models/`, `data/` and `keybinds/` are taken from the upstream tags
 as-is, with one exception to re-apply after an update: in
 `app/app-js/ships.js` and `app/map-js/ships.js`, a ship that has its own model
@@ -90,6 +90,12 @@ own files are untouched). Two optional keys in `data/window.json`, read at start
 - **Hidden from OBS** (`SetWindowDisplayAffinity`): no X11 equivalent.
 - **Copy** and **minimise** (page messages since upstream 0.2.12/0.2.13):
   ignored for now.
+- **Text box keeps the keyboard** (the `still` / `fresh` flags on `keys`, since
+  upstream 0.2.16): when a box you are still in loses the keyboard, the
+  Windows host takes it back; here it goes back to the game, as before.
+- **SEND REPORT's graphics details** (card, driver, driver events around a
+  crash): read from the Windows registry and event log, so a report from Linux
+  says "could not be read" / "could not be checked" there.
 - **Game folder FIND**: the service scans Windows drives; on Linux add the
   folder with ADD FOLDER (e.g. the Steam compatdata path of the game).
 

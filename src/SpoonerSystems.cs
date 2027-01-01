@@ -3691,6 +3691,8 @@ sealed class InputStrip : Form
     static double Num(Dictionary<string, object> m, string k, double def) { object o; double v; return m.TryGetValue(k, out o) && o != null && double.TryParse(Convert.ToString(o, System.Globalization.CultureInfo.InvariantCulture), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out v) ? v : def; }
 
     // ------------------------------------------------ values
+    // a mouse button pressed since this was last asked (reading it clears it): only whether, never where or what
+    public static bool ClickedSince() { bool a = (GetAsyncKeyState(1) & 0x8001) != 0, b = (GetAsyncKeyState(2) & 0x8001) != 0; return a || b; }
     static bool Down(int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; }
     bool Held(Hold h)
     {
@@ -4146,6 +4148,7 @@ class DashForm : Form
     protected override void WndProc(ref Message m)
     {
         if (m.Msg == 0x0218 && !Solo) Power((long)m.WParam);                  // WM_POWERBROADCAST: sleep and wake (see EngineDead)
+        if (tucked && m.Msg == 0x0112 && ((long)m.WParam & 0xFFF0) == 0xF060) { BeginInvoke((Action)Quit); m.Result = IntPtr.Zero; return; }      // Close on its taskbar button
         if (Windowed)
         {
             if (m.Msg == 0x0084 && !locked)                                 // WM_NCHITTEST: the edges resize
@@ -4190,6 +4193,7 @@ class DashForm : Form
             if (m.Msg >= 0x0245 && m.Msg <= 0x024A && ForwardPointer(m)) { m.Result = IntPtr.Zero; return; }
         }
         base.WndProc(ref m);
+        if (tucked && !tucking && m.Msg == 0x0005 && (long)m.WParam != 1) BeginInvoke((Action)delegate { Tuck(false); });      // WM_SIZE, not minimised: its taskbar button was clicked
         if (m.Msg == WM_DISPLAYCHANGE || m.Msg == WM_DPICHANGED) { Place(); if (m.Msg == WM_DISPLAYCHANGE) TellHost(); }
     }
 
@@ -4606,7 +4610,7 @@ class DashForm : Form
         // go back where they were.
         if (m.Msg == 0x0246)                                                                                   // WM_POINTERDOWN
         {
-            touching = true;
+            touching = true; touchAt = Environment.TickCount; everTouched = true;
             string g = Keys.GameInFront();
             touchInGame = haveHome && g != null;
             if (touchInGame) Pin();
@@ -4714,6 +4718,28 @@ class DashForm : Form
         ApplyCorner();
     }
 
+    // MINIMISE FOR A DASH THAT FILLS A SCREEN: such a window has no taskbar button, so it is given one while it's away. Windows only looks at
+    // which kind a window is when it's shown, so it's hidden for the change, both ways
+    bool tucked, tucking;
+    void Tuck(bool away)
+    {
+        if (Windowed || Solo || tucking || tucked == away || IsDisposed || !IsHandleCreated) return;
+        tucking = true;
+        try
+        {
+            Hide();
+            long ex = Native.GetWindowLongPtr(Handle, -20).ToInt64(), st = Native.GetWindowLongPtr(Handle, -16).ToInt64();
+            ex = away ? ex & ~0x80L | 0x40000L : ex & ~0x40000L | 0x80L;                          // WS_EX_TOOLWINDOW / WS_EX_APPWINDOW
+            st = away ? st | 0x20000L : st & ~0x20000L;                                           // WS_MINIMIZEBOX: the taskbar's click
+            Native.SetWindowLongPtr(Handle, -20, new IntPtr(ex)); Native.SetWindowLongPtr(Handle, -16, new IntPtr(st));
+            tucked = away;
+            if (away) Native.ShowWindow(Handle, 7);                                               // SW_SHOWMINNOACTIVE: no focus taken from the game
+            else { if (WindowState == FormWindowState.Minimized) Native.ShowWindow(Handle, 4); Show(); Place(); }      // SW_SHOWNOACTIVATE
+        }
+        catch (Exception e) { Log("minimise: " + e.Message); if (!away) tucked = false; Show(); }
+        finally { tucking = false; }
+    }
+
     // ------------------------------------------------------------ where it goes
     Screen Target() { return Picked() ?? AutoScreen(); }
     // the screen picked in the tray, Settings > SCREEN or at first start; null = automatic, or it's unplugged
@@ -4754,6 +4780,7 @@ class DashForm : Form
     void Place()
     {
         if (Windowed) { PlaceWindow(); return; }
+        if (tucked) return;                             // minimised: it goes back to its screen when it comes back
         Rectangle b = Target().Bounds;
         if (Bounds != b) Bounds = b;
     }
@@ -5228,6 +5255,41 @@ class DashForm : Form
     // when you're done. The click that started it went to this window, so
     // Windows lets it come to the front.
     IntPtr typingFrom = IntPtr.Zero;
+    int backTries, backAt, touchAt; bool everTouched;
+    // THE KEYBOARD SLIPPED OUT OF A BOX YOU'RE STILL IN (31 Dec, a member: a marker's name took one letter, then nothing till the next click). Taken back when
+    // this window is still the one in front, or when something else came to the front though you had only just clicked or typed here, the pointer
+    // is still on this window and no button or modifier is down (so you didn't click away or switch windows). Three times at most, then it's let go.
+    public static bool KeysBack(bool oursInFront, bool fresh, bool pointerHere, bool buttonOrModifier, int tries)
+    {
+        return tries < 3 && (oursInFront || fresh && pointerHere && !buttonOrModifier);
+    }
+    // Still here? The pointer is on this window - or it can't say: a finger was the last thing used here (the pointer stays in the game), or the game
+    // hid the pointer as it came to the front and no mouse button was pressed since the box was given the keyboard.
+    public static bool StillHere(bool pointerOn, bool pointerHidden, bool touchedHere, bool clickedSince)
+    {
+        return pointerOn || touchedHere || pointerHidden && !clickedSince;
+    }
+    bool PointerHidden()
+    {
+        var ci = new Native.CURSORINFO(); ci.cbSize = Marshal.SizeOf(typeof(Native.CURSORINFO));
+        return Native.GetCursorInfo(ref ci) && (ci.flags & 1) == 0;
+    }
+    void KeysSlipped(bool fresh)
+    {
+        if (unchecked(Environment.TickCount - backAt) > 4000) backTries = 0;
+        bool front = Native.GetForegroundWindow() == Handle;
+        string who = front ? "this window is still in front" : OursInFront() ? "another of the app's windows is in front" : Keys.GameInFront() != null ? "Star Citizen came to the front" : "another program came to the front";
+        bool on = MouseOver(), hid = PointerHidden(), touch = everTouched && unchecked(Environment.TickCount - touchAt) < 8000, click = InputStrip.ClickedSince();
+        who += on ? ", pointer here" : touch ? ", touch" : hid ? ", pointer hidden" : ", pointer elsewhere";
+        if (KeysBack(front, fresh, StillHere(on, hid, touch, click), Control.MouseButtons != MouseButtons.None || Control.ModifierKeys != Keys_None, backTries))
+        {
+            backTries++; backAt = Environment.TickCount;
+            Log("typing: the text box lost the keyboard (" + who + ") - taken back, try " + backTries);
+            TakeKeys(true);
+        }
+        else { Log("typing: the text box lost the keyboard (" + who + ")"); TakeKeys(false); }
+    }
+    const System.Windows.Forms.Keys Keys_None = System.Windows.Forms.Keys.None;
     void TakeKeys(bool on)
     {
         long ex = (long)Native.GetWindowLongPtr(Handle, -20);
@@ -5235,6 +5297,7 @@ class DashForm : Form
         {
             IntPtr fg = Native.GetForegroundWindow();
             if (fg != Handle) typingFrom = fg;
+            InputStrip.ClickedSince();      // (from here on: a press after this one)
             Native.SetWindowLongPtr(Handle, -20, new IntPtr(ex & ~(long)WS_EX_NOACTIVATE));
             Native.SetForegroundWindow(Handle);
             try { ctl.MoveFocus(CoreWebView2MoveFocusReason.Programmatic); } catch { }
@@ -5518,10 +5581,10 @@ class DashForm : Form
             else if (!Solo && DashMsg(msg)) { }
             // an org window asked for from a solo window (the ORG tab popped out, SOCIAL's cards): the main window opens it
             else if (msg.Contains("\"type\":\"popout\"") && Solo) { string m3 = msg; if (owner != null && !owner.IsDisposed) owner.BeginInvoke((Action)delegate { string t = TabFrom(m3); if (IsOrgWin(t) || IsPanelWin(t) || IsGroupWin(t)) owner.PopOut(t); }); }
-            else if (msg.Contains("\"type\":\"keys\"")) { bool on = msg.Contains("\"on\":true"); BeginInvoke((Action)delegate { TakeKeys(on); }); }
+            else if (msg.Contains("\"type\":\"keys\"")) { bool on = msg.Contains("\"on\":true"), slip = !on && msg.Contains("\"still\":true"), fresh = msg.Contains("\"fresh\":true"); BeginInvoke((Action)delegate { if (slip) KeysSlipped(fresh); else TakeKeys(on); }); }
             else if (msg.Contains("\"type\":\"drag\"")) BeginInvoke((Action)BeginMove);
-            // the top bar's minimise button (29 Dec): a window goes to the taskbar; the touch strip has no taskbar button, so it hides and the tray icon brings it back
-            else if (msg.Contains("\"type\":\"minimise\"") && !Solo) BeginInvoke((Action)delegate { Log("minimised from the top bar"); if (Windowed) WindowState = FormWindowState.Minimized; else Hide(); });
+            // the top bar's minimise button (29 Dec): a window goes to the taskbar; a dash that fills a screen has no taskbar button, so it gets one until it's back (31 Dec: hidden, people couldn't find it again)
+            else if (msg.Contains("\"type\":\"minimise\"") && !Solo) BeginInvoke((Action)delegate { Log("minimised from the top bar"); if (Windowed) WindowState = FormWindowState.Minimized; else Tuck(true); });
             else if (msg.Contains("\"type\":\"group-ready\"")) BeginInvoke((Action)TellGroup);
             else if (msg.Contains("\"type\":\"group\"")) { string m6 = msg; BeginInvoke((Action)delegate { GroupMsg(m6); }); }
             else if (msg.Contains("\"type\":\"panelsize\"")) { string m5 = msg; BeginInvoke((Action)delegate { PanelSize(m5); }); }
@@ -6381,6 +6444,7 @@ class DashForm : Form
     // the tray icon, double-clicked: the window in front, on a screen
     void BringBack()
     {
+        if (tucked) { Tuck(false); return; }
         if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
         if (Windowed) PlaceWindow();
         Show();
