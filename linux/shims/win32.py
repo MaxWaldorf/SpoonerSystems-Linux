@@ -45,6 +45,19 @@ def _argv(pid):
         return [""]
 
 
+# linux/host/spooner_host.py of this copy of the app, if that is what it runs
+_HOST = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "host", "spooner_host.py")
+
+
+def _own_host(pid, argv):
+    if not (argv[1:2] and os.path.basename(argv[1]) == "spooner_host.py"):
+        return ""
+    try:
+        return _HOST if os.path.samefile(os.path.join("/proc/%d/cwd" % pid, argv[1]), _HOST) else ""
+    except OSError:
+        return ""
+
+
 def _is_exe(path):
     return path.lower().endswith(".exe")
 
@@ -68,7 +81,7 @@ def _procs():
         argv = _argv(pid)
         if _is_exe(argv[0]):
             name = argv[0].replace("\\", "/").rpartition("/")[2]
-        elif argv[1:2] and argv[1].endswith("linux/host/spooner_host.py"):
+        elif _own_host(pid, argv):
             name = "SpoonerSystems.exe"
         out.append((pid, int(rest.split()[1]), name))
     return out
@@ -77,7 +90,10 @@ def _procs():
 # The file a process runs. Under Wine /proc/<pid>/exe is Wine's own loader, so the
 # Windows path is followed through the prefix's drives instead. "" if unknown.
 def _image_path(pid):
-    argv0 = _argv(pid)[0]
+    argv = _argv(pid)
+    argv0 = argv[0]
+    if _own_host(pid, argv):
+        return _HOST  # the service counts it as the app's only if it is in its folder
     try:
         if not _is_exe(argv0):
             return os.readlink("/proc/%d/exe" % pid)
