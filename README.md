@@ -50,9 +50,9 @@ It needs:
 |---|---|
 | `bin/SpoonerSystems.exe` (C# WinForms + WebView2 + DirectComposition) | `linux/host/spooner_host.py` (GTK3 + WebKit2) |
 | `Start Spooner Systems.cmd` | `linux/start.sh` |
-| `ctypes.windll` in the service (process list, memory) | `linux/shims/win32.py`, answered from `/proc` and `/proc/meminfo` |
+| `ctypes.windll` in the service (process list, is the game running and from where, memory) | `linux/shims/win32.py`, answered from `/proc` and `/proc/meminfo`; a Wine program goes by its `.exe` |
 | DPAPI (`CryptProtectData`) for a typed telemetry passphrase | `linux/shims/win32.py`, the secret kept in the Secret Service with `secret-tool`; `telemetry-link.dat` holds only a reference |
-| `winreg` in the service (`page_file`) | `linux/shims/winreg.py`, raises; the service falls back to "unknown" |
+| `winreg` in the service (`page_file`) | `linux/shims/winreg.py`: says the page file is managed by the system, raises for anything else and the service falls back to "unknown" |
 | `server/dash_server.pyc` run by `runtime/python/python.exe` | the same `.pyc`, run by `linux/run_service.py` under Python 3.13 (bytecode is portable; only its imports were not) |
 | `SendInput` scan codes | a `/dev/uinput` keyboard (`linux/host/gamelink.py`), else `xdotool` keydown/keyup by keycode; key position, whatever the layout, same names and same guards |
 | `GetForegroundWindow` + `StarCitizen.exe` / `CryENGINE` | a small KWin script telling the active window over D-Bus (`linux/host/gamelink.py`), else `xdotool getactivewindow` + `_NET_WM_PID` + `/proc/*/cmdline` |
