@@ -26,9 +26,12 @@ It needs:
   `uv venv --python 3.13 linux/.venv && uv pip install --python linux/.venv/bin/python grpcio protobuf`)
 - `python-evdev` and write access to `/dev/uinput` (optional, recommended): key
   presses go through a virtual keyboard, which a native Wayland game gets too
-- `xdotool` (the mining reader; also key presses without the above, and the "is
-  Star Citizen in front" check outside KWin)
-- `tesseract` data for the mining reader (bundled in `linux/tessdata/`)
+- `xdotool` (key presses without the above, and the "is Star Citizen in front"
+  check outside KWin)
+- for the mining reader: `tesseract` (its data is bundled in `linux/tessdata/`),
+  `python-pillow` and `python-numpy`. For a native Wayland game also GStreamer with
+  its Python bindings (`gst-python`), the PipeWire plugin (`gst-plugin-pipewire`) and
+  the desktop's `xdg-desktop-portal`; for an XWayland one, ImageMagick's `import`
 - an X display (`DISPLAY`) for xdotool, which reaches the game through
   XWayland. The host picks up the current `/run/user/<uid>/xauth_*` file by
   itself, so an X session restart does not break it.
@@ -106,8 +109,10 @@ The game runs under Proton or Wine; its telemetry (TCP 2942, and gRPC 50051 on
 Options (COMMS, FOIP, VR & HEAD TRACKING). On KDE, with
 `python-evdev`, the key presses and the in-front check work whether the game is an
 XWayland window or a native Wayland one (a Wine build with the Wayland driver, e.g.
-wine-tkg `experimental-wayland` runners). The mining reader still needs an XWayland
-window (class `CryENGINE`, or `starcitizen.exe` under Wine), and so does everything
-else on other desktops: start the launcher without `WAYLAND_DISPLAY`
+wine-tkg `experimental-wayland` runners). The mining reader works with both too: for a
+native Wayland game, MINING > AUTO-READ opens the desktop's screen sharing question
+once; pick the game or its monitor. The pictures stay in memory, they are never saved
+or sent. On other desktops the rest needs an XWayland window (class `CryENGINE`, or
+`starcitizen.exe` under Wine): start the launcher without `WAYLAND_DISPLAY`
 (`env -u WAYLAND_DISPLAY wine ...`) and Wine falls back to X11. Borderless
 only, as on Windows, for the overlay once it is ported.
