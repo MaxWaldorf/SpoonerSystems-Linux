@@ -7,7 +7,7 @@ ship models, only the Windows shell is replaced. Not affiliated with, endorsed
 or supported by CitizenSpooner or Cloud Imperium. Spooner Systems, Star
 Citizen and their names belong to their respective owners.
 
-Port of the Windows beta, currently tracking upstream **0.2.16**. `app/`,
+Port of the Windows beta, currently tracking upstream **0.2.17**. `app/`,
 `server/`, `models/`, `data/` and `keybinds/` are taken from the upstream tags
 as-is, with one exception to re-apply after an update: in
 `app/app-js/ships.js` and `app/map-js/ships.js`, a ship that has its own model
